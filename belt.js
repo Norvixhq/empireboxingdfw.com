@@ -47,15 +47,9 @@ const parts=[
  {id:0,cx:615,cy:1562,w:429,h:390,reach:0,r:-.035},
  {id:3,cx:615,cy:1574,w:174,h:174,reach:0,r:-.035}
 ];
-// Millimetre-scale motion is defined in one timeline shared by scroll, replay and the layer control.
-const layersAt=.365, seconds=5.4;
+const seconds=5.4,burstAt=.42;
 const sin=Math.sin,cos=Math.cos;
-const curve=(a,b,t)=>{const p=clip((t-a)/(b-a));return p*p*p*(10+p*(-15+6*p))};
-function lift(u,v,w,x,t){return curve(u,v,t)*(1-curve(w,x,t))}
-function settle(t,at) {
- const p=clip((t-at)/.092);
- return Math.sin(Math.PI*p)*Math.exp(-p*2.8)*2;
-}
+const fade=(a,b,d,e,t)=>ramp(a,b,t)*(1-ramp(d,e,t));
 function ellipse(c,x,y,w,h,rgb='0,0,0',alpha=.5) {
  c.save();c.translate(x,y);c.scale(w,h);
  let a=c.createRadialGradient(0,0,0,0,0,1);
@@ -106,158 +100,272 @@ function leather(c) {
  }
  d.restore();master=o;return o
 }
-function gleam(c,x,y,power,angle=.22) {
- if(power<.005)return;
- c.save();c.translate(x,y);c.rotate(angle);
- c.globalAlpha=clip(power);c.globalCompositeOperation='lighter';
- ellipse(c,0,0,49,49,'255,176,59',.28);
- ellipse(c,0,0,6,6,'255,255,238',.96);
- for(const len of [64,44,27,18]){
-   ellipse(c,0,0,len*(.48+.52*power),1.3,'255,238,178',.98);
-   c.rotate(len===44?Math.PI*.25:Math.PI*.5)
+// A single, rigid belt. Stamped metal and leather are pre-rendered once.
+// Light and particle positions depend on the playhead, including during scrubs.
+function surface(c,w,h){
+ const o=typeof document!=='undefined'?document.createElement('canvas'):new c.canvas.constructor(w,h);
+ o.width=w;o.height=h;return o
+}
+let cached,sourceImage;
+function makeMaterial(ctx,tex){
+ if(cached && tex===sourceImage)return cached;
+ const leatherMap=leather(ctx);
+ const faces=parts.map(p=>{
+   const {cx:x,cy:y,w,h,id}=p;
+   const map=surface(ctx,w+26,h+26),d=map.getContext('2d');
+   const u=x-map.width/2,v=y-map.height/2;
+   d.translate(-u,-v);plate(d,id);
+   d.lineWidth=id===3?8:7;
+   d.strokeStyle=grad(d,x-w*.43,y-h*.5,x+w*.4,y+h*.45,['#fff4b8','#a5671f','#fff0a4','#fffdd0','#c7872d','#845318','#fff6bb']);d.stroke();
+   d.save();d.clip();
+   d.drawImage(tex,u,v,map.width,map.height,u,v,map.width,map.height);
+   d.fillStyle=grad(d,u,v,x+w*.48,y+h*.44,['#53210059','#ffdc6c28','#38170255','#fff3bb30','#481b0344','#48200365','#ffdc7426','#3916035a']);d.fillRect(u,v,map.width,map.height);
+   if(id===0){
+     circle(d,615,1574,89.4);d.lineWidth=4;d.strokeStyle='#592e09';d.stroke();
+   }
+   d.restore();plate(d,id);d.strokeStyle='#fff2ba';d.lineWidth=1.5;d.stroke();
+   // Use engraved edges from the real title plate as a reflectivity map.
+   // If a browser restricts local image reads, the moving lights still work.
+   let foil=null;
+   try{
+    const data=d.getImageData(0,0,map.width,map.height),a=data.data,stride=map.width*4;
+    for(let i=0;i<a.length;i+=4){
+     if(!a[i+3])continue;
+     const lum=(a[i]*.47+a[i+1]*.41+a[i+2]*.12);
+     const relief=Math.abs(a[i+1]-(a[i+stride+5]??a[i+1]))+Math.abs(a[i+1]-(a[i+9]??a[i+1]));
+     a[i]=255;a[i+1]=242;a[i+2]=184;
+     a[i+3]*=clip((relief-8)/80+Math.max(0,lum-154)/160)
+    }
+    foil=surface(ctx,map.width,map.height);foil.getContext('2d').putImageData(data,0,0)
+   }catch{}
+   return {...p,u,v,map,foil,z:id===3?28:id===0?16:10,x:Math.sign(id)*p.reach,y:id===3?12:0}
+ });
+ const glow=surface(ctx,128,128),d=glow.getContext('2d');
+ const halo=d.createRadialGradient(64,64,0,64,64,64);
+ for(const [n,col] of [[0,'#fffffb'],[.055,'#fffbd0ed'],[.17,'#ffc35eac'],[.38,'#ff8c263f'],[.64,'#ff761410'],[1,'#ff7a0000']])halo.addColorStop(n,col);
+ d.fillStyle=halo;d.fillRect(0,0,128,128);
+ sourceImage=tex;return cached={leatherMap,faces,glow}
+}
+// A narrow moving reflection on each hand-stitched edge. Its geometry follows
+// the same Beziers as strap(), so every point stays anchored during a turn.
+function seam(u,side,edge){
+ let x,y;
+ if(u<.152){
+   const t=u/.152,v=1-t;
+   x=702*v*v+1378*v*t+585*t*t;
+   y=49*v*v+170*v*t+86*t*t
+ }else if(u<.895){
+   const t=(u-.152)/.743,v=1-t;
+   x=585*v*v*v+870*v*v*t+705*v*t*t+74*t*t*t;
+   y=86*v*v*v+270*v*v*t+444*v*t*t+202*t*t*t
+ }else{
+   const t=(u-.895)/.105;
+   x=74*(1-t);y=213-11*(1-t)**2
+ }
+ return [side*x*.992,edge*y*.988]
+}
+const gold='253,197,96',green='38,218,160',red='240,83,51';
+function thread(c,t,phone){
+ const gain=fade(.018,.115,.359,.48,t);
+ if(gain<.004)return;
+ const progress=clip((t-.018)/.388);
+ c.save();c.lineCap=c.lineJoin='round';
+ for(const side of [-1,1]){
+   const tint=side===-1?green:red;
+   for(const edge of [-1,1]){
+     const phase=edge*3+side*2+27*t;
+     const q=progress*(1.16-.16*progress)+.012*sin(Math.PI*progress)*side*edge;
+     const tail=Math.max(0,q-.45);
+     const [x,y]=seam(q,side,edge),from=seam(tail,side,edge);
+     const weight=phone?1.28:1;
+     c.globalAlpha=gain;
+     ellipse(c,x,y,74,29,tint,.32);
+     c.beginPath();
+     const path=[];
+     for(let i=0;i<=46;i++){
+       const u=i/46,p=seam(tail+(q-tail)*u,side,edge);
+       path.push(p);
+       if(!i)c.moveTo(...p);else c.lineTo(...p)
+     }
+     c.lineWidth=9*weight;
+     c.strokeStyle=grad(c,...from,x+side*.01,y,['rgba('+tint+',0)','rgba('+tint+',.24)','rgba('+tint+',.71)']);
+     c.stroke();
+     // A fine uneven filament just above the seam.
+     c.beginPath();
+     for(let i=0;i<path.length;i++){
+       const [px,py]=path[i],a=sin(i/46*Math.PI);
+       const dy=a*(5+3*sin(i*1.74+phase)+3*cos(i*.6-phase)+2*cos(i*3+phase*.7));
+       if(i)c.lineTo(px,py+dy*edge);else c.moveTo(px,py)
+     }
+     c.lineWidth=3.7*weight;
+     c.strokeStyle=grad(c,...from,x+side*.01,y,['rgba('+tint+',0)','rgba('+tint+',.77)','rgba('+tint+',.95)','#ffde96']);
+     c.stroke();
+     c.lineWidth=1.34*weight;
+     c.strokeStyle=grad(c,...from,x+side*.01,y,['#ffe7ab00','#ffefc630','#fff1b5be']);
+     c.stroke();
+     c.globalAlpha=gain*(.67+.10*cos(phase));
+     c.drawImage(cached.glow,x-30,y-30,60,60)
+   }
  }
  c.restore()
 }
-function goldDust(c,t,x,y,impact){
- const q=clip((t-.708)/.24);
- c.save();c.translate(x,y);c.globalCompositeOperation='lighter';
- if(impact>.01){
-  ellipse(c,0,0,380,208,'254,171,47',.25*impact);
-  ellipse(c,0,0,530,9,'255,185,65',.24*impact);
- }
- for(let i=1;i<=68;i++){
-  const a=i*2.39996,d=((i*41)%79)/79,m=((i*19)%59)/59;
-  const active=clip((q-.21*m)/.79),energy=sin(active*Math.PI)*(.57+.4*d);
-  if(energy<.015) continue;
-  const r=1-(1-active)**2.4;
-  const dx=cos(a)*(83+(280+290*m)*r);
-  const dy=sin(a)*(84+(44+180*d)*r)+active*active*95-60*active;
-  c.save();c.translate(dx,dy);c.rotate(Math.atan2(dy,dx));
-  c.globalAlpha=energy;
-  ellipse(c,0,0,4.2+7*m,3,'255,152,20',.58);
-  c.fillStyle=i%4===0?'#fffbe5':'#ffce72';c.fillRect(-1,-.8,1.2+9*d*(1-active),.6+1.45*m);
-  c.restore()
+// The engraved center stays untouched. A travelling brass reflection follows
+// the narrow raised bezel outside the medallion.
+function rim(c,p,t,compact){
+ const level=fade(.241,.37,.466,.651,t);
+ if(level<.001)return;
+ const q=ramp(.224,.644,t),width=compact?4.3:3.4;
+ c.save();c.translate(p.cx,p.cy);c.lineCap='round';
+ c.globalAlpha=level;
+ for(let i=0;i<2;i++){
+   const head=Math.PI*(q*1.13+i-.54);
+   const x=88.7*cos(head),y=88.7*sin(head);
+   c.beginPath();c.arc(0,0,88.7,head-1.67,head);
+   c.strokeStyle=grad(c,88*cos(head-1.67),88*sin(head-1.67),x,y,['#a0630400','#fab64691','#ffdb88','#fff5be']);
+   c.lineWidth=width;c.stroke();
+   ellipse(c,x,y,26,26,gold,.37)
  }
  c.restore()
+}
+// Gently drifting metallic dust behind the leather. Seeded once, then
+// positioned from the playhead so reversing or replaying remains exact.
+const motes=(()=>{
+ let seed=732;
+ const rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};
+ return Array.from({length:47},(_,i)=>{
+   const side=i%2?1:-1,edge=i%4<2?-1:1;
+   const q=.178+.789*rand(),[x,y]=seam(q,side,edge);
+   return {x,y,side,edge,start:.042+q*.344+rand()*.106,life:.141+rand()*.24,s:1.6+rand()*2.7,
+     dx:28+rand()*90,dy:38+rand()*97,phase:TAU*rand()}
+ })
+})();
+function dust(c,t,compact){
+ if(t<.1||t>.88)return;
+ c.save();
+ for(const p of motes){
+   const u=(t-p.start)/p.life;
+   if(u<=0||u>=1)continue;
+   const x=p.x+p.side*p.dx*u+11*sin(6*u+p.phase);
+   const y=p.y+p.edge*(p.dy*u+14)+18*u*u;
+   const f=fade(0,.26,.36,1,u)*(1-ramp(268,322,Math.abs(y)))*(1-ramp(583,689,Math.abs(x)));
+   if(f<.025)continue;
+   const r=(compact?1.31:1)*p.s;
+   c.globalAlpha=f*(.56+.21*cos(10*u+p.phase));
+   c.drawImage(cached.glow,x-r*3,y-r*3,r*6,r*6);
+   c.beginPath();c.ellipse(x,y,r*.94,r*.48,p.phase+u*3.86,0,TAU);
+   c.fillStyle='#ffd48b';c.fill()
+ }
+ c.restore()
+}
+function reflected(c,p,lx,level){
+ const {w,h,cx:x,cy:y,u,v,map,foil,id}=p;
+ const half=w*.5;
+ const local=lx-x,near=clip(1-(Math.abs(local)-half)/162);
+ if(!near)return;
+ c.save();plate(c,id);c.clip();
+ // Screen blend rolls off on bright details instead of clipping the
+ // photograph's highlights. The fine engraving picks up the most light.
+ c.globalCompositeOperation='screen';
+ c.fillStyle=grad(c,lx-135,y-55,lx+135,y+55,['#ffe49700','#ffbd5812','#f8d87f45','#ffe0978f','#fff5c230','#ffc55907','#fcd37e00']);
+ c.globalAlpha=level;c.fillRect(u,v,map.width,map.height);
+ if(foil){
+   for(let band=-4;band<=4;band++){
+     const left=Math.max(0,lx-u+band*18-9),width=Math.min(map.width,lx-u+band*18+9)-left;
+     if(width<=0)continue;
+     c.globalAlpha=level*near*.72*cos(band*.313)**2;
+     c.drawImage(foil,left,0,width,map.height,u+left,v,width,map.height)
+   }
+ }
+ c.restore();
+ // Two grazing reflections along the outside edges of the large plate.
+ const power=level*clip(1-Math.abs(local-w*.39)/68);
+ if(power>.01){
+   c.save();c.globalAlpha=power;
+   const r=id===0?43:29;
+   c.drawImage(cached.glow,x+w*(id===0 ? .37 : .35)-r,y-h*(id===0 ? .256 : .32)-r,2*r,2*r);
+   c.restore()
+ }
 }
 function draw(c,texture,t,parameters={}){
  t=clip(t);
  const W=c.canvas.width,H=c.canvas.height,compact=parameters.mobile===true;
- const open=lift(.018,.37,.395,.733,t);
- const yaw=(parameters.yaw||0)*(1-.5*open) - .092*(1-t)-(compact?.445:.495)*open+(compact?.154:.118)*lift(.435,.67,.69,.975,t);
- const pitch=(parameters.pitch||0)*(1-.48*open)+.073*(1-t)-.235*open+.026*sin(2*Math.PI*t);
- const impact=settle(t,.71),roll=-.035*open+.035*(1-curve(.01,.28,t));
- const size=Math.min(W/1500,H/710)*(1.018-(compact?.134:.158)*open+.004*(1-curve(.01,.26,t))+.018*impact);
+ const {leatherMap,faces}=makeMaterial(c,texture);
+ const warm=fade(.005,.27,.41,.57,t);
+ const crest=fade(.226,burstAt,.46,.653,t);
+ const after=fade(.506,.656,.71,1,t);
+ // One shallow camera arc and a small push-in. All plates stay bolted to the same strap.
+ const handYaw=parameters.yaw||0,handPitch=parameters.pitch||0;
+ // Let the viewer take over the camera smoothly when turning the belt.
+ const drift=1-ramp(.03,.58,Math.hypot(handYaw,handPitch*1.9));
+ const yaw=.93*handYaw+(-.165*warm+.103*after)*drift;
+ const pitch=.86*handPitch+(.058*warm-.026*after)*drift;
+ const roll=(-.042*warm+.012*after)*drift;
+ const size=Math.min(W/1500,H/710)*(1.018-.052*warm+.011*crest-.009*after);
  const cy=cos(yaw),sy=sin(yaw),cx=cos(pitch),sx=sin(pitch),cr=cos(roll),sr=sin(roll);
  const axes=(x,y,z)=>{
   const xx=x*cy+z*sy,zz=z*cy-x*sy,yy=y*cx-zz*sx;
   return [xx*cr-yy*sr,yy*cr+xx*sr,y*sx+zz*cx]
  };
- const point=(x,y,z)=>{
-   const [X,Y,Z]=axes(x,y,z),k=1/(1-Z/3900);
-   return [(X-23*open)*k,(Y-4*open)*k,k];
- };
- const raise=compact?open*64:0;
- const place=(x,y,z,ry=0,rx=0,rz=0,seal=0)=>{
-  const a=point(x,y,z),u=axes(cos(ry),0,-sin(ry)),v=axes(0,cos(rx),sin(rx));
-  const b=size*a[2];
-  // As the seal lifts, turn its face toward the phone and keep Texas in view.
-  if(compact && seal>0){
-    const f=seal*(2-seal);
-    a[0]+=(-112*sin(Math.PI*seal)+96*(parameters.yaw||0)-a[0])*f;
-    a[1]+=(-355+47*(parameters.pitch||0)-a[1])*f;
-  }
-  c.setTransform(b*(u[0]+a[0]*u[2]/3900),b*(u[1]+a[1]*u[2]/3900),b*(v[0]+a[0]*v[2]/3900),b*(v[1]+a[1]*v[2]/3900),W*.5+size*a[0],H*.5+size*(a[1]+raise));
+ const place=(x,y,z,ry=0,rz=0)=>{
+  const [X,Y,Z]=axes(x,y,z),k=1/(1-Z/3900),u=axes(cos(ry),0,-sin(ry)),v=axes(0,1,0);
+  const a=X*k,b=Y*k,s=size*k;
+  c.setTransform(s*(u[0]+a*u[2]/3900),s*(u[1]+b*u[2]/3900),s*(v[0]+a*v[2]/3900),s*(v[1]+b*v[2]/3900),W/2+size*a,H/2+size*b);
   c.rotate(rz)
  };
- const light=parameters.light??(t<.39?585-1400*curve(0,.36,t):-790+1690*curve(.68,1,t));
- const shine=light-(parameters.yaw||0)*730;
- c.resetTransform();c.clearRect(0,0,W,H);c.save();
- c.imageSmoothingEnabled=true;
+ const sweep=parameters.light??(-890+1830*ramp(.505,.986,t));
+ const line=sweep-handYaw*660;
+
+ c.save();c.resetTransform();c.clearRect(0,0,W,H);c.imageSmoothingEnabled=true;
  c.translate(W/2,H/2);c.scale(size,size);
- ellipse(c,0,241+20*open+raise,635,41,'0,0,0',.78);
- ellipse(c,0,0,635,306,'219,133,28',.075+.18*impact);
- const dz=-144*open;
- for(let i=-16;i<=-2;i+=compact?8:4){
-   place(0,0,dz+i);strap(c);c.lineWidth=6;c.strokeStyle=i===-16?'#9f3922':'#41160b';c.stroke();
-   c.fillStyle='#24140d';c.fill()
+ ellipse(c,0,241,635,41,'0,0,0',.78);
+ ellipse(c,0,0,635,306,'187,105,29',.07+.03*warm+.025*crest);
+ dust(c,t,compact);
+ // A narrow painted welt is visible when the user rotates the belt.
+ for(let i=-15;i<=-3;i+=6){
+   place(0,0,i);strap(c);c.lineWidth=6;c.strokeStyle=i===-15?'#953920':'#341308';c.stroke();c.fillStyle='#271812';c.fill()
  }
- place(0,0,dz);c.drawImage(leather(c),-750,-250);
+ place(0,0,0);c.drawImage(leatherMap,-750,-250);
  c.save();strap(c);c.clip();
- c.fillStyle=grad(c,shine-212,0,shine+212,36,['#ffbb5300','#ffe59927','#ffe69900']);c.fillRect(-720,-238,1440,476);
- const pieces=parts.map(part=>{
-   const {id,reach}=part,dir=Math.sign(id),med=id===3,mid=!reach,outer=Math.abs(id)===2;
-   const split=med?lift(.025,.36,.408,.724,t):mid?lift(.058,.36,.392,.65,t):outer?lift(.115,.34,.37,.538,t):lift(.079,.365,.4,.595,t);
-   const snap=med?impact:mid?settle(t,.64):settle(t,outer?.53:.582);
-   // Independent depth, pitch and travel give the face plates room to settle before the seal lands.
-   let x=med?(compact?214:-283+208*clip(-(parameters.yaw||0)/.69))*split:mid?0:dir*(reach+(outer?123:109)*split);
-   let y=med?12-(compact?207:178)*split:mid?-15*split:(outer?(compact?176:155):(compact?-158:-141))*split;
-   let z=med?34+(compact?890:665)*split:mid?17+91*split:11+(outer?25:86)*split;
-   z+=snap*5;
-   const ry=mid?(med?(compact?(-yaw+.12):.68):.17)*split:dir*(.036+.23*split);
-   const rx=med?(compact?-pitch:-.13)*split:outer?.15*split:-.065*split;
-   const rotation=part.r+(med?-(compact?.08:.28)*split:mid?.028*split:dir*(outer?.13:-.084)*split);
-   return {...part,x,y,z,med,mid,ry,rx,rotation,split,snap}
- });
- for(const p of pieces){
-   if(p.med)continue;
-   const {cx,cy,id,reach,w,h,split}=p;
-   c.save();c.translate(Math.sign(id)*reach,2);c.rotate(p.r);c.translate(-cx,-cy);
-   plate(c,id);c.fillStyle='#0008';c.fill();c.lineWidth=3;c.strokeStyle='#ce98522e';c.stroke();
-   if(split>.06){
-     for(let u of [-1,1])for(let v of [-1,1]){
-       circle(c,cx+u*w*.32,cy+v*h*.23,3.1);c.fillStyle='#000';c.fill();c.strokeStyle='#cca0638f';c.lineWidth=1;c.stroke();
-     }
-   }
-   c.restore()
+ c.fillStyle=grad(c,line-208,-43,line+208,43,['#ffbb5300','#ffe59922','#ffe69900']);c.fillRect(-720,-238,1440,476);
+ if(warm>.01){
+  c.fillStyle='rgba(0,0,0,'+(.29*warm)+')';c.fillRect(-710,-230,1420,460);
  }
  c.restore();
- for(const p of pieces){
-   const {id,cx:ax,cy:ay,w,h,x,y,z,rx,ry,rotation,med,mid,split,snap}=p;
-   // Graduated contact shadow and two separately lit steps around each rim.
-   const thick=med?15:mid?13:8;
-   if(!med){
-     place(x+3,y+6,z-thick-6,ry,rx,rotation);c.translate(-ax,-ay);
-     plate(c,id);c.fillStyle='rgba(3,1,0,'+(.72*(1-split))+')';c.fill();
-     c.lineWidth=6;c.strokeStyle='rgba(3,1,0,'+(.4*(1-split))+')';c.stroke()
+ for(const p of faces){
+   const {id,x,y,z,cx:ax,cy:ay,w,h,u,v,map}=p,ry=Math.sign(x)*.036;
+   const thick=id===3?12:id===0?13:8;
+   if(id!==3){
+    place(x+2,y+5,z-thick-4,ry,p.r);c.translate(-ax,-ay);plate(c,id);c.lineWidth=6;
+    c.strokeStyle='#10070499';c.stroke();c.fillStyle='#050302';c.fill()
    }
-   for(let k=thick;k>0;k-=compact?4:2){
-     place(x,y,z-k,ry,rx,rotation,med?split:0);c.translate(-ax,-ay);
-     plate(c,id);c.lineWidth=med?3:5;c.strokeStyle=k>=thick-1?'#f4cd75':k<4?'#422000':'#875017';
-     c.stroke();c.fillStyle=grad(c,ax-w*.47,ay-h*.43,ax+w*.49,ay+h*.49,['#764312','#ffe795','#764312','#3c1e06','#ce8736','#fff0ae','#a56d27']);c.fill()
+   for(let depth=thick;depth>=1;depth-=4){
+    place(x,y,z-depth,ry,p.r);c.translate(-ax,-ay);plate(c,id);c.lineWidth=5;
+    c.strokeStyle=depth===thick?'#dca958':depth<5?'#75400d':'#9f6520';c.stroke();
+    c.fillStyle='#794617';c.fill()
    }
-   place(x,y,z,ry,rx,rotation,med?split:0);c.translate(-ax,-ay);
-   plate(c,id);c.strokeStyle=grad(c,ax-w*.43,ay-h*.51,ax+w*.44,ay+h*.46,['#ffeda4','#966129','#ffe8a2','#fffdd0','#c88727','#6e3f0a','#fff090']);c.lineWidth=med?6:7;c.stroke();
+   place(x,y,z,ry,p.r);c.translate(-ax,-ay);
+   c.drawImage(map,u,v);
    c.save();plate(c,id);c.clip();
-   c.drawImage(texture,ax-w/2-5,ay-h/2-5,w+10,h+10,ax-w/2-5,ay-h/2-5,w+10,h+10);
-   // Translucent warm/cool bands follow the angle of the piece, like reflected ring lights.
-   const offset=sin(yaw+ry)*w*.88;
-   const band=grad(c,ax-w*.66+offset,ay-h*.34,ax+w*.6+offset,ay+h*.25,
-     ['#42170176','#ffdf7a24','#4315025c','#fff1b52c','#4015044f','#170b036e','#efb95719','#35140180']);
-   c.fillStyle=band;c.fillRect(ax-w,ay-h,2*w,2*h);
-   if(id===0){
-     circle(c,615,1574,88.8);c.fillStyle=grad(c,564,1499,675,1648,['#3a1804','#975314','#3b1704','#ab6423','#e9b851']);c.fill();
-     for(let k=0;k<5;k++){circle(c,615,1574,86-k*4);c.lineWidth=1.6;c.strokeStyle=k%2?'#ffde7970':'#391805a0';c.stroke()}
-     // An engraved rosette remains beneath the removable Texas cap.
-     for(let j=0;j<42;j++){
-       c.save();c.translate(615,1574);c.rotate(j*TAU/42);
-       c.fillStyle='#fbd48766';c.fillRect(0,43,1.34,23);c.restore()
-     }
-     c.beginPath();
-     for(let i=0;i<10;i++){let a=-Math.PI*.5+i*Math.PI/5,rad=i%2?19:45;c.lineTo(615+rad*cos(a),1574+rad*sin(a))}
-     c.closePath();c.fillStyle=grad(c,589,1540,644,1610,['#fff1a1','#aa5c1a','#ffe18c']);c.fill();c.strokeStyle='#6f3e02';c.stroke()
+   const ofs=sin(yaw+ry)*w;
+   c.fillStyle=grad(c,ax-w*.65+ofs,ay-h*.3,ax+w*.65+ofs,ay+h*.28,['#45150633','#fff3aa40','#53100022','#ffe49c0e','#52190944']);
+   c.fillRect(u,v,map.width,map.height);
+   if(warm>.01){
+    c.fillStyle='rgba(36,9,0,'+((id===3 ? .08 : .18)*warm)+')';c.fillRect(u,v,map.width,map.height)
    }
-   const lx=ax+shine-x+ry*154+z*.31;
-   c.fillStyle=grad(c,lx-108,ay-40,lx+108,ay+40,['#ffd75400','#ffd16817','#fff4a65c','#fff6c7b4','#fffff35a','#fee7ac0c','#ffce5300']);
-   c.fillRect(ax-w,ay-h,2*w,2*h);
-   if(med&&impact>.002)ellipse(c,ax,ay,132,132,'255,239,152',.48*impact);
    c.restore();
-   plate(c,id);c.lineWidth=1.45;c.strokeStyle='#ffedaa';c.stroke();
-   const flare=clip(1-Math.abs(lx-ax-w*.22)/(w*.57));
-   gleam(c,ax+w*.285,ay-h*(mid?.325:.31),Math.max(flare**2*.92,snap*.78),.17+ry*.35);
-   if(med)gleam(c,ax-56,ay+65,impact,.2)
+
+   const lx=ax+line-x+ry*154+z*.31;
+   if(id===3)rim(c,p,t,compact);
+   else reflected(c,p,lx,compact ? .49 : .44);
+   // A reflection passes over each side plate when the two currents arrive.
+   if(t<.405 && x){
+     const q=clip((t-.018)/.326),d=693*(1-q*(1.24-.24*q));
+     reflected(c,p,ax+Math.sign(x)*d-x,.25);
+   }
  }
- place(0,0,0);goldDust(c,t,0,0,impact);c.restore()
+ place(0,0,20);
+ thread(c,t,compact);
+ c.restore()
 }
-scope.EmpireBelt={draw,layersAt,seconds};
+scope.EmpireBelt={draw,seconds,burstAt};
 })(typeof window==='undefined'?module.exports:window);

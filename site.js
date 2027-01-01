@@ -237,10 +237,13 @@ if (!preview && /^https?:$/.test(location.protocol)) {
 
 }
 
-// The championship belt uses the unscaled photo from the original gallery.
+// The two showcases share playback, touch gestures and reduced motion.
+const gloveMap=$('.glove-map');
+const animationName=gloveMap?' glove animation':' belt animation';
 const belt=$('#belt'),stage=$('.belt-stage'),clock=$('#clock'),pause=$('#pause-belt'),ring=$('.ring');
-const replay=$('#replay'),layers=$('#explode'),sequence=$('#sequence');
-const splitAt=window.EmpireBelt?.layersAt||.365;
+const replay=$('#replay'),slow=$('#slow'),sequence=$('#sequence');
+let speed=1;
+
 const run=(window.EmpireBelt?.seconds||5.4)*1000;
 let enabled=false,ctx,texture,active=body.dataset.view,play=null,t=1;
 let yaw=0,pitch=0,drag=null,waiting=false,scheduled=0,dirty=true;
@@ -279,11 +282,6 @@ if ('IntersectionObserver' in window && Element.prototype.animate) {
   },{rootMargin:'0px 0px -4% 0px',threshold:.025});
 }
 function schedule(){if(!scheduled) scheduled=requestAnimationFrame(render)}
-function updateLayers(on){
-  if(layers.getAttribute('aria-pressed')===String(on))return;
-  layers.setAttribute('aria-pressed',String(on));
-  $('span',layers).textContent=on?'Reassemble':'View layers';
-}
 const compactBelt=matchMedia('(max-width: 820px), (max-width: 1050px) and (max-height: 520px)');
 function fitBelt(){
   const css=belt.clientWidth||belt.parentElement?.clientWidth;
@@ -295,14 +293,19 @@ function fitBelt(){
   if(width!==belt.width||height!==belt.height){belt.width=width;belt.height=height;}
 }
 function measure(){
-  if(enabled){fitBelt();dirty=true;}
+  if(enabled){
+    const w=belt.width,h=belt.height;
+    fitBelt();
+    if(belt.width!==w || belt.height!==h)dirty=true;
+  }
   schedule();
 }
 function showTransport(){
   const running=play && !play.held;
   const label=running?'Pause':play?'Resume':t===1?'Replay':'Play';
-  if(pause.getAttribute('aria-label')!==label+' belt animation'){
-    pause.setAttribute('aria-label',label+' belt animation');
+  if(pause.getAttribute('aria-label')!==label+animationName){
+    pause.classList.toggle('finished',label==='Replay');
+    pause.setAttribute('aria-label',label+animationName);
     pause.title=label;
     pause.classList.toggle('running',!!running);
     stage.classList.toggle('playing',!!running);
@@ -313,13 +316,13 @@ function manual(end,duration,from=t){
   t=from;
   if (duration>0) play={end,from,last:performance.now(),elapsed:0,duration,held:false};
   else {play=null;t=end;}
-  showTransport();dirty=true;updateLayers(end===splitAt);schedule();
+  showTransport();dirty=true;schedule();
 }
 function startBelt(){
   if(!enabled)return;
   drag=null;smoothing=false;t=1;play=null;yaw=pitch=aimPitch=aimYaw=0;dirty=true;
   waiting=animate && (active==='top'||active==='champion');
-  showTransport();updateLayers(false);
+  showTransport();
   measure();
 }
 function suspend(){
@@ -348,10 +351,10 @@ function render(now){
   if(waiting && fraction>=.52){manual(1,run,0);play.last=now;}
   const before=t,oldYaw=yaw,oldPitch=pitch;
   if(play && !play.held){
-    if(play.last!==null)play.elapsed+=Math.max(0,now-play.last);
+    if(play.last!==null)play.elapsed+=Math.max(0,now-play.last)*speed;
     play.last=now;
     let u=clamp(play.elapsed/play.duration);
-    if(play.duration<run)u=u*u*(3-2*u);
+
     t=play.from+(play.end-play.from)*u;
     if(u>=1){t=play.end;play=null;showTransport();}
     else schedule();
@@ -365,15 +368,13 @@ function render(now){
     const turn=Math.sin(yaw)*-.99;
     const offset=t>.96&&Math.abs(turn)>.03?950-2600*Math.abs(turn):undefined;
     window.EmpireBelt.draw(ctx,texture,t,{yaw,pitch,light:offset,mobile:compactBelt.matches});
-    // The ring catches a single warm reflection when the central plate seats.
-    const flash=animate ? Math.max(0,1-Math.abs(t-.715)/.078) : 0;
-    stage.style.setProperty('--pulse',String(+(flash*flash).toFixed(3)));
-    if(!play)updateLayers(t>.275&&t<.49);
     if(!smoothing)sequence.value=String(Math.round(t*1000));
     sequence.style.setProperty('--mark',(t*100).toFixed(2)+'%');
     const seconds=(run*t/1000).toFixed(1);
     if(clock.textContent!==seconds+'s')clock.textContent=seconds+'s';
-    const label=t<.065?'Assembled':t<.276?'Opening':t<.49?'Separated plates':t<.73?'Reassembling':'Assembled';
+    const label=gloveMap
+     ? t===0||t>=.98?'Gloves at rest':t<.38?'Gloves rise':t<.54?'Glove touch':'Guard'
+     : t===0||t>=.98?'Belt at rest':t<.38?'Stitching lights up':t<.54?'Gold rim':'Gold shimmer';
     const description=(!play || play.held) && t<1 ? seconds+' seconds, '+label : label;
     if(description!==sequence.getAttribute('aria-valuetext'))sequence.setAttribute('aria-valuetext',description);
     dirty=false;
@@ -398,12 +399,15 @@ function setup(){
     dirty=true;showTransport();schedule();
   });
   replay.addEventListener('click',()=>{aimYaw=aimPitch=0;manual(1,run,0);});
-  layers.addEventListener('click',()=>{
-    const end=layers.getAttribute('aria-pressed')==='true'?1:splitAt;
-    aimYaw=aimPitch=0;
-    manual(end,animate?Math.max(600,2350*Math.abs(t-end)):0);
+  slow.addEventListener('click',()=>{
+    speed=speed===1 ? .5 : 1;
+    slow.setAttribute('aria-pressed',String(speed!==1));
+    slow.title=speed===1?'Half speed':'Normal speed';
   });
-  function center(){aimYaw=aimPitch=0;manual(1,animate?Math.max(220,(1-t)*2050):0);}
+  function center(){
+    aimYaw=aimPitch=0;
+    dirty=true;schedule();
+  }
   $('#center').addEventListener('click',center);
   // Touching a native range can send an input before the browser takes over a scroll.
   // Wait for a tap or horizontal intent. Keyboard and mouse input remain immediate.
@@ -608,7 +612,7 @@ if(inPage){
 }
 let prepareBelt;
 if (belt) {
-  texture=$('.champion-photo .img-13');
+  texture=gloveMap||$('.champion-photo .img-13');
   let observer,requested=false;
   prepareBelt=()=>{
     if(requested)return;
@@ -626,16 +630,27 @@ if (belt) {
   if ('IntersectionObserver' in window && active!=='champion'){
     observer=new IntersectionObserver(entries=>{
       if(entries.some(entry=>entry.isIntersecting))prepareBelt();
-    },{rootMargin:'600px 0px'});
+    },{rootMargin:'240px 0px'});
     observer.observe(stage);
   } else prepareBelt();
 }
+
+// Resolve old homepage bookmarks against the same page names used in navigation.
+if(active==='top' && location.protocol.startsWith('http')){
+  const moved={"#about": "about/", "#coach-toggle": "about/#coach-toggle", "#coach-more": "about/#coach-more", "#training": "about/#training", "#youth-boxing": "programs/#youth-boxing", "#private-lessons": "programs/#private-lessons", "#fight-training": "programs/#fight-training", "#conditioning": "programs/#conditioning", "#weekly-hours": "pricing/#weekly-hours", "#reviews": "pricing/#reviews", "#gallery": "media/", "#why": "why-us/", "#nearby": "near-you/"};
+  const followBookmark=()=>{const target=moved[location.hash];if(target)location.replace(target);};
+  followBookmark();
+  window.addEventListener('hashchange',followBookmark);
+}
+
 navigate(true);
 document.addEventListener('visibilitychange',()=>{suspend();schedule();});
 window.addEventListener('pagehide',suspend);
 window.addEventListener('scroll',schedule,{passive:true});
 window.addEventListener('resize',measure,{passive:true});
-window.addEventListener('pageshow',measure);
+function restoreCanvas(){dirty=true;measure();}
+window.addEventListener('pageshow',restoreCanvas);
+if(belt)belt.addEventListener('contextrestored',restoreCanvas);
 window.visualViewport?.addEventListener('resize',measure,{passive:true});
 if(belt && 'ResizeObserver' in window)new ResizeObserver(measure).observe(belt);
 
