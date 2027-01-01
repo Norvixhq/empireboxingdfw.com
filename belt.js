@@ -142,12 +142,12 @@ function goldDust(c,t,x,y,impact){
 }
 function draw(c,texture,t,parameters={}){
  t=clip(t);
- const W=c.canvas.width,H=c.canvas.height;
+ const W=c.canvas.width,H=c.canvas.height,compact=parameters.mobile===true;
  const open=lift(.018,.37,.395,.733,t);
- const yaw=(parameters.yaw||0)*(1-.5*open) - .092*(1-t)-.495*open+.118*lift(.435,.67,.69,.975,t);
+ const yaw=(parameters.yaw||0)*(1-.5*open) - .092*(1-t)-(compact?.445:.495)*open+(compact?.154:.118)*lift(.435,.67,.69,.975,t);
  const pitch=(parameters.pitch||0)*(1-.48*open)+.073*(1-t)-.235*open+.026*sin(2*Math.PI*t);
  const impact=settle(t,.71),roll=-.035*open+.035*(1-curve(.01,.28,t));
- const size=Math.min(W/1500,H/710)*(1.018-.158*open+.004*(1-curve(.01,.26,t))+.018*impact);
+ const size=Math.min(W/1500,H/710)*(1.018-(compact?.134:.158)*open+.004*(1-curve(.01,.26,t))+.018*impact);
  const cy=cos(yaw),sy=sin(yaw),cx=cos(pitch),sx=sin(pitch),cr=cos(roll),sr=sin(roll);
  const axes=(x,y,z)=>{
   const xx=x*cy+z*sy,zz=z*cy-x*sy,yy=y*cx-zz*sx;
@@ -157,10 +157,17 @@ function draw(c,texture,t,parameters={}){
    const [X,Y,Z]=axes(x,y,z),k=1/(1-Z/3900);
    return [(X-23*open)*k,(Y-4*open)*k,k];
  };
- const place=(x,y,z,ry=0,rx=0,rz=0)=>{
+ const raise=compact?open*64:0;
+ const place=(x,y,z,ry=0,rx=0,rz=0,seal=0)=>{
   const a=point(x,y,z),u=axes(cos(ry),0,-sin(ry)),v=axes(0,cos(rx),sin(rx));
   const b=size*a[2];
-  c.setTransform(b*(u[0]+a[0]*u[2]/3900),b*(u[1]+a[1]*u[2]/3900),b*(v[0]+a[0]*v[2]/3900),b*(v[1]+a[1]*v[2]/3900),W*.5+size*a[0],H*.5+size*a[1]);
+  // As the seal lifts, turn its face toward the phone and keep Texas in view.
+  if(compact && seal>0){
+    const f=seal*(2-seal);
+    a[0]+=(-112*sin(Math.PI*seal)+96*(parameters.yaw||0)-a[0])*f;
+    a[1]+=(-355+47*(parameters.pitch||0)-a[1])*f;
+  }
+  c.setTransform(b*(u[0]+a[0]*u[2]/3900),b*(u[1]+a[1]*u[2]/3900),b*(v[0]+a[0]*v[2]/3900),b*(v[1]+a[1]*v[2]/3900),W*.5+size*a[0],H*.5+size*(a[1]+raise));
   c.rotate(rz)
  };
  const light=parameters.light??(t<.39?585-1400*curve(0,.36,t):-790+1690*curve(.68,1,t));
@@ -168,10 +175,10 @@ function draw(c,texture,t,parameters={}){
  c.resetTransform();c.clearRect(0,0,W,H);c.save();
  c.imageSmoothingEnabled=true;
  c.translate(W/2,H/2);c.scale(size,size);
- ellipse(c,0,241+20*open,635,41,'0,0,0',.78);
+ ellipse(c,0,241+20*open+raise,635,41,'0,0,0',.78);
  ellipse(c,0,0,635,306,'219,133,28',.075+.18*impact);
  const dz=-144*open;
- for(let i=-16;i<=-2;i+=4){
+ for(let i=-16;i<=-2;i+=compact?8:4){
    place(0,0,dz+i);strap(c);c.lineWidth=6;c.strokeStyle=i===-16?'#9f3922':'#41160b';c.stroke();
    c.fillStyle='#24140d';c.fill()
  }
@@ -183,13 +190,13 @@ function draw(c,texture,t,parameters={}){
    const split=med?lift(.025,.36,.408,.724,t):mid?lift(.058,.36,.392,.65,t):outer?lift(.115,.34,.37,.538,t):lift(.079,.365,.4,.595,t);
    const snap=med?impact:mid?settle(t,.64):settle(t,outer?.53:.582);
    // Independent depth, pitch and travel give the face plates room to settle before the seal lands.
-   let x=med?(-283+208*clip(-(parameters.yaw||0)/.69))*split:mid?0:dir*(reach+(outer?123:109)*split);
-   let y=med?12-178*split:mid?-15*split:(outer?155:-141)*split;
-   let z=med?34+665*split:mid?17+91*split:11+(outer?25:86)*split;
+   let x=med?(compact?214:-283+208*clip(-(parameters.yaw||0)/.69))*split:mid?0:dir*(reach+(outer?123:109)*split);
+   let y=med?12-(compact?207:178)*split:mid?-15*split:(outer?(compact?176:155):(compact?-158:-141))*split;
+   let z=med?34+(compact?890:665)*split:mid?17+91*split:11+(outer?25:86)*split;
    z+=snap*5;
-   const ry=mid?(med?.68:.17)*split:dir*(.036+.23*split);
-   const rx=med?-.13*split:outer?.15*split:-.065*split;
-   const rotation=part.r+(med?-.28*split:mid?.028*split:dir*(outer?.13:-.084)*split);
+   const ry=mid?(med?(compact?(-yaw+.12):.68):.17)*split:dir*(.036+.23*split);
+   const rx=med?(compact?-pitch:-.13)*split:outer?.15*split:-.065*split;
+   const rotation=part.r+(med?-(compact?.08:.28)*split:mid?.028*split:dir*(outer?.13:-.084)*split);
    return {...part,x,y,z,med,mid,ry,rx,rotation,split,snap}
  });
  for(const p of pieces){
@@ -214,12 +221,12 @@ function draw(c,texture,t,parameters={}){
      plate(c,id);c.fillStyle='rgba(3,1,0,'+(.72*(1-split))+')';c.fill();
      c.lineWidth=6;c.strokeStyle='rgba(3,1,0,'+(.4*(1-split))+')';c.stroke()
    }
-   for(let k=thick;k>0;k-=2){
-     place(x,y,z-k,ry,rx,rotation);c.translate(-ax,-ay);
+   for(let k=thick;k>0;k-=compact?4:2){
+     place(x,y,z-k,ry,rx,rotation,med?split:0);c.translate(-ax,-ay);
      plate(c,id);c.lineWidth=med?3:5;c.strokeStyle=k>=thick-1?'#f4cd75':k<4?'#422000':'#875017';
      c.stroke();c.fillStyle=grad(c,ax-w*.47,ay-h*.43,ax+w*.49,ay+h*.49,['#764312','#ffe795','#764312','#3c1e06','#ce8736','#fff0ae','#a56d27']);c.fill()
    }
-   place(x,y,z,ry,rx,rotation);c.translate(-ax,-ay);
+   place(x,y,z,ry,rx,rotation,med?split:0);c.translate(-ax,-ay);
    plate(c,id);c.strokeStyle=grad(c,ax-w*.43,ay-h*.51,ax+w*.44,ay+h*.46,['#ffeda4','#966129','#ffe8a2','#fffdd0','#c88727','#6e3f0a','#fff090']);c.lineWidth=med?6:7;c.stroke();
    c.save();plate(c,id);c.clip();
    c.drawImage(texture,ax-w/2-5,ay-h/2-5,w+10,h+10,ax-w/2-5,ay-h/2-5,w+10,h+10);
