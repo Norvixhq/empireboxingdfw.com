@@ -3,19 +3,18 @@
   "short_name": "Empire Boxing",
   "icons": [
     {
-      "src": "web-app-manifest-192x192.png",
+      "src": "assets/icon-192.png",
       "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "maskable"
+      "type": "image/png"
     },
     {
-      "src": "web-app-manifest-512x512.png",
+      "src": "assets/icon-512.png",
       "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
+      "type": "image/png"
     }
   ],
-  "theme_color": "#0c0806",
   "background_color": "#0c0806",
-  "display": "standalone"
+  "theme_color": "#0c0806",
+  "display": "standalone",
+  "start_url": "./"
 }
