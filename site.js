@@ -32,6 +32,18 @@ try {
 } catch {}
 html.classList.toggle('animated',animate);
 
+// The full text stays available without script and on desktop.
+const coachToggle=$('#coach-toggle');
+if(coachToggle){
+  coachToggle.hidden=false;
+  coachToggle.addEventListener('click',()=>{
+    const opening=coachToggle.getAttribute('aria-expanded')!=='true';
+    coachToggle.setAttribute('aria-expanded',String(opening));
+    $('span',coachToggle).textContent=opening?'Show less':'More about coaching';
+    schedule();
+  });
+}
+
 function trackMenu(){
   const on=menu.classList.contains('open')||groups.some(g=>g.classList.contains('on'));
   nav.classList.toggle('browsing',on);
@@ -292,7 +304,10 @@ function startBelt(){
   showTransport();updateLayers(false);
   measure();
 }
-function suspend(){if(play) play.last=null;}
+function suspend(){
+  if(play)play.last=null;
+  if(stage)stage.classList.toggle('playing',false);
+}
 function render(now){
   scheduled=0;
   const dt=Math.min(54,Math.max(1,now-previous||16));
@@ -301,7 +316,8 @@ function render(now){
   nav.style.setProperty('--progress',clamp(pos/Math.max(html.scrollHeight-height,1)));
   if(ring && active==='top'){
     const y=clamp(pos/height);
-    ring.style.transform=animate?'translateY('+(y*4)+'%) scale('+(1+y*.085)+')':'none';
+    const transform=animate && !mobile.matches?'translateY('+(y*4)+'%) scale('+(1+y*.085)+')':'none';
+    if(ring.style.transform!==transform)ring.style.transform=transform;
   }
   if(!enabled||!(active==='top'||active==='champion'))return;
   // Visibility gates the clock. Scrolling never selects a frame or reverses a choice.
@@ -309,6 +325,7 @@ function render(now){
   const visible=Math.min(height,rect.bottom)-Math.max(rect.top,top);
   const fraction=visible/Math.max(1,Math.min(rect.height,height-top));
   if(document.hidden || fraction<=0 || menu.classList.contains('open') || $('dialog[open]')){suspend();return;}
+  if(play && !play.held && !stage.classList.contains('playing'))stage.classList.toggle('playing',true);
   if(waiting && fraction>=.52){manual(1,run,0);play.last=now;}
   const before=t,oldYaw=yaw,oldPitch=pitch;
   if(play && !play.held){
