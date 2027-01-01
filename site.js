@@ -60,6 +60,11 @@ function drop(group,open) {
   $('.disclose',group).setAttribute('aria-expanded',String(open));trackMenu();
 }
 const groups = all('.navdrop');
+// A mouse crossing the header must not hide a submenu being used by keyboard.
+function hasKeyboardFocus(group){
+  const item=document.activeElement;
+  return group.contains(item) && item.matches(':focus-visible');
+}
 function fold(except) { groups.forEach(g=>{ if (g!==except) drop(g,false); }); }
 function openMenu(on) {
   fold();
@@ -85,18 +90,31 @@ groups.forEach(group=>{
       if(r.bottom>m.bottom)menu.scrollTo({top:menu.scrollTop+Math.min(r.top-m.top,r.bottom-m.bottom)+5,behavior:animate?'smooth':'instant'});
     }
   });
+  group.addEventListener('keydown',e=>{
+    if(e.altKey || e.metaKey || e.ctrlKey || !['ArrowDown','ArrowUp'].includes(e.key))return;
+    const links=all('.drop a',group);
+    if(!links.length)return;
+    e.preventDefault();
+    const forward=e.key==='ArrowDown',at=links.indexOf(e.target);
+    const next=at<0 ? (forward ? 0 : links.length-1) : (at+(forward?1:-1)+links.length)%links.length;
+    hovering=null;
+    fold(group);drop(group,true);
+    links[next].focus();
+  });
   group.addEventListener('pointerenter',e=>{
-    if (!mobile.matches && e.pointerType==='mouse' && !group.classList.contains('on')) { fold(group); hovering=group; drop(group,true); }
+    if(mobile.matches || e.pointerType!=='mouse' || group.classList.contains('on'))return;
+    if(groups.some(g=>g!==group && g.classList.contains('on') && hasKeyboardFocus(g)))return;
+    fold(group);hovering=group;drop(group,true);
   });
   group.addEventListener('pointerleave',()=>{
-    if(!mobile.matches && (!group.contains(document.activeElement)||document.activeElement===btn))drop(group,false);
+    if(!mobile.matches && !hasKeyboardFocus(group))drop(group,false);
   });
   group.addEventListener('focusout',e=>{ if (e.relatedTarget && !group.contains(e.relatedTarget)) drop(group,false); });
 });
 document.addEventListener('click',e=>{
-  if (!nav.contains(e.target) || e.target.closest('a')) openMenu(false);
+  if (nav.classList.contains('browsing') && (!nav.contains(e.target) || e.target.closest('a'))) openMenu(false);
 });
-document.addEventListener('focusin',e=>{if (!nav.contains(e.target)) openMenu(false);});
+document.addEventListener('focusin',e=>{if (nav.classList.contains('browsing') && !nav.contains(e.target)) openMenu(false);});
 document.addEventListener('keydown',e=>{
   if (e.key!=='Escape' || $('dialog[open]')) return;
   const on=groups.find(g=>g.classList.contains('on'));
@@ -320,6 +338,7 @@ function render(now){
     if(ring.style.transform!==transform)ring.style.transform=transform;
   }
   if(!enabled||!(active==='top'||active==='champion'))return;
+  if(!waiting && !play && !dirty && yaw===aimYaw && pitch===aimPitch)return;
   // Visibility gates the clock. Scrolling never selects a frame or reverses a choice.
   const rect=belt.getBoundingClientRect(), top=nav.offsetHeight;
   const visible=Math.min(height,rect.bottom)-Math.max(rect.top,top);
@@ -355,7 +374,8 @@ function render(now){
     const seconds=(run*t/1000).toFixed(1);
     if(clock.textContent!==seconds+'s')clock.textContent=seconds+'s';
     const label=t<.065?'Assembled':t<.276?'Opening':t<.49?'Separated plates':t<.73?'Reassembling':'Assembled';
-    if(label!==sequence.getAttribute('aria-valuetext'))sequence.setAttribute('aria-valuetext',label);
+    const description=(!play || play.held) && t<1 ? seconds+' seconds, '+label : label;
+    if(description!==sequence.getAttribute('aria-valuetext'))sequence.setAttribute('aria-valuetext',description);
     dirty=false;
   }
 }
@@ -375,7 +395,7 @@ function setup(){
     }
     play.held=!play.held;
     play.last=play.held?null:performance.now();
-    showTransport();schedule();
+    dirty=true;showTransport();schedule();
   });
   replay.addEventListener('click',()=>{aimYaw=aimPitch=0;manual(1,run,0);});
   layers.addEventListener('click',()=>{
@@ -421,6 +441,15 @@ function setup(){
   }
   ['pointerup','pointercancel','lostpointercapture','blur','keydown'].forEach(type=>sequence.addEventListener(type,endScrub));
   sequence.addEventListener('change',()=>{if(!scrub){smoothing=false;dirty=true;schedule();}});
+  // Report a useful position during a manual seek, while keeping autoplay quiet.
+  sequence.addEventListener('keydown',e=>{
+    if(e.altKey||e.metaKey||e.ctrlKey)return;
+    const increment={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1,PageDown:-10,PageUp:10}[e.key];
+    if(!increment && e.key!=='Home' && e.key!=='End')return;
+    e.preventDefault();
+    const target=e.key==='Home' ? 0 : e.key==='End' ? 1 : (Math.round(t*run/100)+increment)*100/run;
+    seek(clamp(target)*1000);
+  });
   // The camera and the playback clock are independent. A vertical pan never owns the belt.
   belt.addEventListener('pointerdown',e=>{
     if(e.button!==0||!e.isPrimary)return;
@@ -447,14 +476,20 @@ function setup(){
   }
   ['lostpointercapture','pointerup','pointercancel'].forEach(type=>belt.addEventListener(type,released));
   belt.addEventListener('keydown',e=>{
-    if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(e.key))return;
+    if(e.altKey || e.ctrlKey || e.metaKey || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(e.key))return;
     e.preventDefault();
     if(e.key==='Home')return center();
-    manual(t,0);
+    // Like touch rotation, a camera movement doesn't pause the clock.
     aimYaw=clamp(aimYaw+(e.key==='ArrowLeft'?-.12:e.key==='ArrowRight'?.12:0),-.69,.69);
     aimPitch=clamp(aimPitch+(e.key==='ArrowUp'?.07:e.key==='ArrowDown'?-.07:0),-.25,.25);
     dirty=true;schedule();
   });
+  function releaseKeys(e){
+    if(e.type==='keyup'&&!e.key.startsWith('Arrow'))return;
+    if(waiting || (play && !play.held)){aimYaw=aimPitch=0;schedule();}
+  }
+  belt.addEventListener('keyup',releaseKeys);
+  belt.addEventListener('blur',releaseKeys);
   startBelt();
 }
 
@@ -554,7 +589,7 @@ if (preview) {
   }));
 }
 // A same-page jump keeps the active city in the portable preview.
-all('.landmark-jump,.back-places').forEach(link=>link.addEventListener('click',e=>{
+all('.landmark-jump,.back-places,.hours-link').forEach(link=>link.addEventListener('click',e=>{
   if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
   const target=$(link.hash);
   if(!target)return;
